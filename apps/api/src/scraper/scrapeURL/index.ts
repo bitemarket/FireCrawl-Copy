@@ -22,7 +22,6 @@ import {
   scrapeURLWithEngine,
   shouldUseIndex,
 } from "./engines";
-import { parseMarkdown } from "../../lib/html-to-markdown";
 import { hasFormatOfType } from "../../lib/format-utils";
 import {
   ActionError,
@@ -74,9 +73,9 @@ import {
   AbortManagerThrownError,
 } from "./lib/abortManager";
 import { ScrapeJobTimeoutError, CrawlDenialError } from "../../lib/error";
-import { htmlTransform } from "./lib/removeUnwantedElements";
 import { postprocessors } from "./postprocessors";
 import { rewriteUrl } from "./lib/rewriteUrl";
+import { transformAndValidateContent } from "./lib/transformAndValidateContent";
 
 export type ScrapeUrlResponse =
   | {
@@ -359,31 +358,28 @@ async function scrapeURLLoopIter(
       hasMarkdown || hasChangeTracking || hasJson || hasSummary;
 
     let checkMarkdown: string;
+    let transformedHtml: string | undefined;
+    let usedOnlyMainContent: boolean | undefined;
+
     if (
       meta.internalOptions.teamId === "sitemap" ||
       meta.internalOptions.teamId === "robots-txt"
     ) {
+      // For sitemap/robots-txt, we don't need to transform HTML or convert to markdown
       checkMarkdown = engineResult.html?.trim() ?? "";
     } else if (!needsMarkdown) {
       checkMarkdown = engineResult.html?.trim() ?? "";
     } else {
-      checkMarkdown = await parseMarkdown(
-        await htmlTransform(
-          engineResult.html,
-          meta.url,
-          scrapeOptions.parse({ onlyMainContent: true }),
-        ),
+      // Transform HTML and convert to markdown for quality checking
+      // This will be reused by transformers to avoid duplicate conversion
+      const result = await transformAndValidateContent(
+        engineResult.html,
+        meta.url,
+        meta.options,
       );
-
-      if (checkMarkdown.trim().length === 0) {
-        checkMarkdown = await parseMarkdown(
-          await htmlTransform(
-            engineResult.html,
-            meta.url,
-            scrapeOptions.parse({ onlyMainContent: false }),
-          ),
-        );
-      }
+      transformedHtml = result.transformedHtml;
+      checkMarkdown = result.markdown;
+      usedOnlyMainContent = result.usedOnlyMainContent;
     }
 
     // Success factors
@@ -421,7 +417,13 @@ async function scrapeURLLoopIter(
       meta.logger.info("Scrape via " + engine + " deemed successful.", {
         factors: { isLongEnough, isGoodStatusCode, hasNoPageError },
       });
-      return engineResult;
+      // Store transformed HTML and markdown in engineResult for reuse by transformers
+      // This avoids duplicate conversion in transformers
+      return {
+        ...engineResult,
+        markdown: checkMarkdown,
+        transformedHtml: transformedHtml,
+      };
     } else {
       meta.logger.warn("Scrape via " + engine + " deemed unsuccessful.", {
         factors: { isLongEnough, isGoodStatusCode, hasNoPageError },
@@ -761,6 +763,8 @@ async function scrapeURLLoop(meta: Meta): Promise<ScrapeUrlResponse> {
 
     let document: Document = {
       markdown: engineResult.markdown,
+      // Pre-computed transformed HTML from quality check - reuse to avoid duplicate transformation
+      html: engineResult.transformedHtml,
       rawHtml: engineResult.html,
       screenshot: engineResult.screenshot,
       actions: engineResult.actions,

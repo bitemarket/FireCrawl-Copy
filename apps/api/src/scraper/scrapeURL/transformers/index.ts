@@ -44,6 +44,12 @@ async function deriveHTMLFromRawHTML(
   meta: Meta,
   document: Document,
 ): Promise<Document> {
+  // If HTML already exists (pre-computed from quality check in scrapeURLLoopIter),
+  // reuse it to avoid duplicate htmlTransform call
+  if (document.html !== undefined) {
+    return document;
+  }
+
   if (document.rawHtml === undefined) {
     throw new Error(
       "rawHtml is undefined -- this transformer is being called out of order",
@@ -65,12 +71,6 @@ async function deriveMarkdownFromHTML(
   meta: Meta,
   document: Document,
 ): Promise<Document> {
-  if (document.html === undefined) {
-    throw new Error(
-      "html is undefined -- this transformer is being called out of order",
-    );
-  }
-
   // Only derive markdown if markdown format is requested or if formats that require markdown are requested:
   // - changeTracking requires markdown
   // - json format requires markdown (for LLM extraction)
@@ -87,6 +87,8 @@ async function deriveMarkdownFromHTML(
     return document;
   }
 
+  // JSON content type needs special formatting - takes precedence over reusing markdown
+  // JSON content needs to be wrapped in ```json code blocks, not converted from HTML
   if (document.metadata.contentType?.includes("application/json")) {
     if (document.rawHtml === undefined) {
       throw new Error(
@@ -98,32 +100,15 @@ async function deriveMarkdownFromHTML(
     return document;
   }
 
-  document.markdown = await parseMarkdown(document.html);
-
-  if (
-    meta.options.onlyMainContent === true &&
-    (!document.markdown || document.markdown.trim().length === 0)
-  ) {
-    meta.logger.info(
-      "Main content extraction resulted in empty markdown, falling back to full content extraction",
+  // Markdown is always pre-computed in scrapeURLLoopIter (including onlyMainContent fallback),
+  // so we should always be able to reuse it here. If it's undefined, that's an error.
+  if (document.markdown === undefined) {
+    throw new Error(
+      "markdown is undefined -- this should have been computed in scrapeURLLoopIter",
     );
-
-    const fallbackMeta = {
-      ...meta,
-      options: {
-        ...meta.options,
-        onlyMainContent: false,
-      },
-    };
-
-    document = await deriveHTMLFromRawHTML(fallbackMeta, document);
-    document.markdown = await parseMarkdown(document.html);
-
-    meta.logger.info("Fallback to full content extraction completed", {
-      markdownLength: document.markdown?.length || 0,
-    });
   }
 
+  // Markdown already exists and is ready to use (pre-computed from quality check)
   return document;
 }
 
