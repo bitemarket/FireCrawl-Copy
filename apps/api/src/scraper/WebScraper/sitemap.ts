@@ -18,6 +18,7 @@ import { gunzip } from "node:zlib";
 import { promisify } from "node:util";
 import { fetchFileToBuffer } from "../scrapeURL/engines/utils/downloadFile";
 import { useIndex } from "../../services";
+import { extractXmlFromHtmlWrapper } from "./utils/xml-utils";
 
 const useFireEngine =
   config.FIRE_ENGINE_BETA_URL !== "" &&
@@ -169,6 +170,9 @@ export async function getLinksFromSitemap(
         }
       }
     }
+
+    // Extract raw XML from HTML wrapper if browser engines rendered the XML as HTML
+    content = extractXmlFromHtmlWrapper(content);
 
     let instructions: SitemapProcessingResult;
     try {
